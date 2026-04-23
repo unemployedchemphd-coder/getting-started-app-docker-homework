@@ -1,0 +1,100 @@
+name: Docker Homework
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-practice:
+    name: Build, run, volume, and bind mount
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Playwright browser
+        run: npx --yes playwright install --with-deps chromium
+
+      - name: Build Docker image
+        run: |
+          mkdir -p homework-results
+          docker build -t getting-started-homework:latest . | tee homework-results/01_docker_build.log
+          docker image ls getting-started-homework:latest | tee -a homework-results/01_docker_build.log
+
+      - name: Run container with port forwarding
+        run: |
+          docker volume create todo-db
+          docker run -d --name todo-app -p 3000:3000 -v todo-db:/etc/todos getting-started-homework:latest
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:3000 >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          docker ps --filter name=todo-app | tee homework-results/02_port_forward_container.log
+          curl -fsS http://127.0.0.1:3000/items | tee homework-results/02_port_forward_items.json
+
+      - name: Capture port forwarding screenshot
+        run: npx --yes playwright screenshot --full-page http://127.0.0.1:3000 homework-results/02_port_forward_app.png
+
+      - name: Verify named volume persistence after restart
+        run: |
+          curl -fsS -X POST http://127.0.0.1:3000/items \
+            -H 'Content-Type: application/json' \
+            -d '{"name":"Persisted after container restart"}'
+          docker rm -f todo-app
+          docker run -d --name todo-app-restarted -p 3000:3000 -v todo-db:/etc/todos getting-started-homework:latest
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:3000/items | grep -q 'Persisted after container restart'; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:3000/items | tee homework-results/03_volume_persistence_after_restart.json
+
+      - name: Capture volume persistence screenshot
+        run: npx --yes playwright screenshot --full-page http://127.0.0.1:3000 homework-results/03_volume_persistence_after_restart.png
+
+      - name: Run development container with bind mount
+        run: |
+          docker rm -f todo-app-restarted
+          docker volume create todo-dev-db
+          docker run -d --name todo-bind \
+            -p 3000:3000 \
+            -w /app \
+            -v "$PWD:/app" \
+            -v /app/node_modules \
+            -v todo-dev-db:/etc/todos \
+            node:20-bookworm-slim sh -c "npm ci && npm run dev"
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:3000 >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          docker ps --filter name=todo-bind | tee homework-results/04_bind_mount_container.log
+
+      - name: Capture bind mount before source change
+        run: npx --yes playwright screenshot --full-page http://127.0.0.1:3000 homework-results/04_bind_mount_before_change.png
+
+      - name: Change source through bind mount and verify live update
+        run: |
+          sed -i 's/No items yet! Add one above!/Bind mount live update - Park Suhyun/' src/static/js/app.js
+          grep 'Bind mount live update - Park Suhyun' src/static/js/app.js
+          curl -fsS http://127.0.0.1:3000/js/app.js | grep 'Bind mount live update - Park Suhyun'
+
+      - name: Capture bind mount after source change
+        run: npx --yes playwright screenshot --full-page http://127.0.0.1:3000 homework-results/05_bind_mount_after_change.png
+
+      - name: Upload homework screenshots and logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-homework-results
+          path: homework-results
+          if-no-files-found: error
